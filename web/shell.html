@@ -48,6 +48,22 @@
       start.classList.add('ready');
       msg.textContent = 'Tap to play';
     },
+    // Auto-save: the game writes its progress (skyroads.cfg) to /save,
+    // kept in IndexedDB. Load it before main() runs; without IndexedDB the
+    // game just starts fresh, as before.
+    preRun: [function () {
+      try {
+        FS.mkdir('/save');
+        FS.mount(IDBFS, {}, '/save');
+      } catch (e) { console.error(e); return; }
+      addRunDependency('save');
+      try {
+        FS.syncfs(true, function (e) {
+          if (e) console.error(e);
+          removeRunDependency('save');
+        });
+      } catch (e) { console.error(e); removeRunDependency('save'); }
+    }],
     onAbort: function (t) { showError(t); },
     printErr: function (t) { console.error(t); }
   };
