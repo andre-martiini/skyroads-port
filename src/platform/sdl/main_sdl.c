@@ -61,7 +61,9 @@ static void *io_read_file(const char *name, size_t *out_size)
 
 static bool io_write_file(const char *name, const void *data, size_t size)
 {
-    const char *dirs[2] = { data_dir, pref_dir };
+    /* writable pref dir first: on the web the data dir is in-memory and
+     * would swallow the save; elsewhere one of the two is read-only */
+    const char *dirs[2] = { pref_dir, data_dir };
     for (int i = 0; i < 2; i++) {
         if (!dirs[i][0])
             continue;
@@ -72,8 +74,14 @@ static bool io_write_file(const char *name, const void *data, size_t size)
             continue;
         size_t n = SDL_RWwrite(rw, data, 1, size);
         SDL_RWclose(rw);
-        if (n == size)
+        if (n == size) {
+#ifdef __EMSCRIPTEN__
+            /* persist /save (IndexedDB, mounted in web/shell.html) */
+            if (dirs[i] == pref_dir)
+                EM_ASM(FS.syncfs(false, function (e) { if (e) console.error(e); }););
+#endif
             return true;
+        }
     }
     return false;
 }
@@ -442,6 +450,10 @@ int main(int argc, char **argv)
         snprintf(data_dir, sizeof data_dir, "%s", argv[1]);
 #ifdef __EMSCRIPTEN__
     snprintf(data_dir, sizeof data_dir, "/data");
+    /* progress (skyroads.cfg) lives in IndexedDB; absent if the mount
+     * failed, then saves stay in memory as before */
+    if (EM_ASM_INT({ try { return FS.isDir(FS.stat('/save').mode) ? 1 : 0; } catch (e) { return 0; } }))
+        snprintf(pref_dir, sizeof pref_dir, "/save");
 #endif
 
     /* SkyRoads is a landscape game (320x200); lock orientation so phones
