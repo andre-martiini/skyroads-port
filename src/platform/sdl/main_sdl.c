@@ -8,6 +8,7 @@
 #include <string.h>
 #include "../../core/game.h"
 #include "../../core/audio.h"
+#include "scale2x.h"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -90,6 +91,9 @@ typedef struct {
     SDL_Window *win;
     SDL_Renderer *ren;
     SDL_Texture *tex;
+    SDL_Texture *smooth;      /* web: Scale2x output; NULL = unavailable */
+    bool use_smooth;
+    bool dirty;               /* framebuffer changed since the last upload */
     SDL_AudioDeviceID adev;
     sr_audio *audio;
     int cur_song;
@@ -252,25 +256,42 @@ static void pump_events(app_t *a)
 
 static void draw_touch_overlay(app_t *a);
 
-static void present(app_t *a)
+static void upload(SDL_Texture *tex, const uint8_t *src, int w, int h,
+                   const uint32_t *pal)
 {
-    uint32_t pal[256];
-    sr_palette_rgba(a->game.out_pal, pal);
-
     void *pixels;
     int pitch;
-    SDL_LockTexture(a->tex, NULL, &pixels, &pitch);
-    for (int y = 0; y < SR_SCREEN_H; y++) {
+    if (SDL_LockTexture(tex, NULL, &pixels, &pitch) != 0)
+        return;
+    for (int y = 0; y < h; y++) {
         uint32_t *row = (uint32_t *)((uint8_t *)pixels + y * pitch);
-        const uint8_t *src = a->game.fb.px + y * SR_SCREEN_W;
-        for (int x = 0; x < SR_SCREEN_W; x++)
-            row[x] = pal[src[x]];
+        for (int x = 0; x < w; x++)
+            row[x] = pal[*src++];
     }
-    SDL_UnlockTexture(a->tex);
+    SDL_UnlockTexture(tex);
+}
+
+static void present(app_t *a)
+{
+    SDL_Texture *tex = a->use_smooth ? a->smooth : a->tex;
+    /* the filter is the costly part: redo it only when the game ticked
+     * (36 Hz), not on every display refresh */
+    if (a->dirty) {
+        uint32_t pal[256];
+        sr_palette_rgba(a->game.out_pal, pal);
+        if (a->use_smooth) {
+            static uint8_t x2[SR_SCREEN_W * SR_SCREEN_H * 4];
+            sr_scale2x(a->game.fb.px, SR_SCREEN_W, SR_SCREEN_H, x2);
+            upload(tex, x2, SR_SCREEN_W * 2, SR_SCREEN_H * 2, pal);
+        } else {
+            upload(tex, a->game.fb.px, SR_SCREEN_W, SR_SCREEN_H, pal);
+        }
+        a->dirty = false;
+    }
     SDL_RenderSetLogicalSize(a->ren, SR_LOGW, SR_LOGH);
     SDL_SetRenderDrawColor(a->ren, 0, 0, 0, 255);
     SDL_RenderClear(a->ren);
-    SDL_RenderCopy(a->ren, a->tex, NULL, NULL);
+    SDL_RenderCopy(a->ren, tex, NULL, NULL);
     draw_touch_overlay(a);            /* disables logical size internally */
     SDL_RenderPresent(a->ren);
 }
@@ -410,6 +431,12 @@ static void main_loop(void *ud)
         SDL_GetWindowSize(a->win, &cw, &ch);
         if (vw > 0 && vh > 0 && (vw != cw || vh != ch))
             SDL_SetWindowSize(a->win, vw, vh);
+        /* the "Smooth graphics" box on the start screen (web/shell.html) */
+        bool smooth = a->smooth && EM_ASM_INT({ return Module.smooth ? 1 : 0; });
+        if (smooth != a->use_smooth) {
+            a->use_smooth = smooth;
+            a->dirty = true;
+        }
     }
 #endif
     pump_events(a);
@@ -434,6 +461,7 @@ static void main_loop(void *ud)
                                        a->touch.pressed[k]);
         }
         sr_game_tick(&a->game, &eff);
+        a->dirty = true;
         memset(a->input.pressed, 0, sizeof a->input.pressed);
         memset(a->touch.pressed, 0, sizeof a->touch.pressed);
         apply_audio(a);
@@ -516,6 +544,16 @@ int main(int argc, char **argv)
     a->tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888,
                                SDL_TEXTUREACCESS_STREAMING,
                                SR_SCREEN_W, SR_SCREEN_H);
+    a->dirty = true;
+#ifdef __EMSCRIPTEN__
+    /* smoothing: Scale2x, then linear filtering for the last stretch.
+     * If the device refuses the texture we keep the plain one. */
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+    a->smooth = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888,
+                                  SDL_TEXTUREACCESS_STREAMING,
+                                  SR_SCREEN_W * 2, SR_SCREEN_H * 2);
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
+#endif
 
     char err[256] = "";
     if (!sr_game_init(&a->game, (sr_io){ io_read_file, io_write_file }, err, sizeof err)) {

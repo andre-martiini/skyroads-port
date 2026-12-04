@@ -42,6 +42,9 @@ On phones and tablets (any touch screen, or `?touch` in the URL) the web
 build shows the same on-screen controls as iOS, the canvas follows the
 viewport, and the first tap goes fullscreen + landscape and unlocks audio.
 `web/` holds the page shell and the PWA manifest/icons, so it can be added
+The web build also smooths the picture (Scale2x, then linear
+stretch; `src/platform/sdl/scale2x.h`, self-check `sr_scale_test`). The
+"Smooth graphics" box on the start screen turns it off.
 to the Android home screen. `.github/workflows/pages.yml` publishes it to
 GitHub Pages, downloading the freeware data at build time (never committed).
 
