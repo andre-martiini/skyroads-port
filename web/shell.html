@@ -26,11 +26,14 @@
            background: #000; color: #fff; font: 20px system-ui, sans-serif; }
   #start img { width: 96px; height: 96px; border-radius: 20px; }
   #start.ready { cursor: pointer; }
+  #opt { font-size: 16px; display: flex; align-items: center; gap: .5em; padding: .75em 1em; }
+  #opt input { width: 22px; height: 22px; }
 </style>
 </head>
 <body>
 <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
-<div id="start"><img src="icon-192.png" alt=""><span id="msg">Loading…</span></div>
+<div id="start"><img src="icon-192.png" alt=""><span id="msg">Loading…</span>
+  <label id="opt"><input type="checkbox" id="smooth" checked> Smooth graphics</label></div>
 <script>
   var start = document.getElementById('start'), msg = document.getElementById('msg');
   // Show crashes on screen instead of a silent freeze (no console on phones).
@@ -41,7 +44,11 @@
   }
   window.addEventListener('error', function (ev) { showError(ev.message); });
   window.addEventListener('unhandledrejection', function (ev) { showError(ev.reason); });
+  // Smoothing filter on/off, remembered per browser (read by main_loop()).
+  var box = document.getElementById('smooth');
+  try { box.checked = localStorage.getItem('smooth') !== '0'; } catch (e) {}
   var Module = {
+    smooth: box.checked,
     canvas: document.getElementById('canvas'),
     setStatus: function (t) { if (t) msg.textContent = t; },
     onRuntimeInitialized: function () {
@@ -68,7 +75,12 @@
     printErr: function (t) { console.error(t); }
   };
   // One tap: fullscreen + landscape lock + unlock audio (all need a gesture).
-  start.addEventListener('click', function () {
+  box.addEventListener('change', function () {
+    Module.smooth = box.checked;
+    try { localStorage.setItem('smooth', box.checked ? '1' : '0'); } catch (e) {}
+  });
+  start.addEventListener('click', function (ev) {
+    if (ev.target.closest('#opt')) return; // ticking the box doesn't start
     if (!start.classList.contains('ready')) return;
     start.remove();
     var el = document.documentElement;
