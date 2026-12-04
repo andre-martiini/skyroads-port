@@ -1,4 +1,5 @@
 /* Self-check for the Scale2x smoothing filter. */
+#undef NDEBUG /* Release builds must still check */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
