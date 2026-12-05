@@ -20,7 +20,10 @@ const F = { active: 0, cells: 1, rows: 2, pal: 3, road: 4, tick: 5, x: 6, y: 7,
 // scale (a column is ~30 px wide at the ship row), so a half block is
 // 20 px = 0.67 high. ROW is the length of one grid row.
 const VY = 1 / 30, ROW = 1.7, HALF = 20 * VY, FULL = 40 * VY, SLAB = 7 * VY;
-const ARCH_W = 0.33, ARCH_H = 0.45;
+// Tunnel bore. Collision (sr_tun_inner in play.c) lets the ship's base rise
+// only to y=0x2a00 (0.13) at the centre, so the arch is kept low enough that
+// the ship (0.12 tall) touching it looks like hitting the ceiling.
+const ARCH_W = 0.33, ARCH_H = 0.3;
 const TICK_MS = 1000 * 6628 * 5 / 1193182;   // 36.0036 Hz game tick
 const TUN_OUTER = [0x20,0x20,0x20,0x20,0x20,0x20,0x20,0x20,0x20,0x20,0x20,0x20,
   0x20,0x20,0x20,0x20,0x20,0x1f,0x1f,0x1f,0x1f,0x1f,0x1e,0x1e];
@@ -58,7 +61,7 @@ function archShape(top) {           // outline with the tunnel bore cut out
   const n = 12;
   for (let i = 0; i <= n; i++) {
     const a = Math.PI * i / n;
-    s.lineTo(ARCH_W * Math.cos(a), (ARCH_H - ARCH_W * 0.6) + ARCH_W * 0.6 * Math.sin(a));
+    s.lineTo(ARCH_W * Math.cos(a), ARCH_H * 0.4 + ARCH_H * 0.6 * Math.sin(a));
   }
   s.lineTo(-ARCH_W, 0);
   s.lineTo(-0.5, 0);
@@ -398,11 +401,11 @@ export function start(glCanvas) {
     // chase camera: eases sideways, widens with speed
     // dips into the bore when a tunnel is around the ship
     const low = s[F.tunnel] || [-ROW, 0, ROW, 2 * ROW].some(o => roofed(cells, rows, px, pz + o));
-    const tx = low ? px : px * 0.7, ty = low ? 0.3 : Math.max(0, py) * 0.6 + 1.25;
+    const tx = low ? px : px * 0.7, ty = low ? 0.2 : Math.max(0, py) * 0.6 + 1.25;
     if (!cam.init) { cam.x = tx; cam.y = ty; cam.init = true; }
     cam.x += (tx - cam.x) * (low ? 0.3 : 0.12); cam.y += (ty - cam.y) * (low ? 0.25 : 0.08);
     camera.position.set(cam.x, cam.y, pz + 3.6);
-    camera.lookAt(px * 0.85 + (cam.x - tx) * 0.3, Math.max(0, py) * 0.5 + (low ? 0.25 : 0.45), pz - 6);
+    camera.lookAt(px * 0.85 + (cam.x - tx) * 0.3, Math.max(0, py) * 0.5 + (low ? 0.15 : 0.45), pz - 6);
     const fov = 55 + speed * 12;
     if (Math.abs(fov - camera.fov) > 0.05) { camera.fov += (fov - camera.fov) * 0.1; camera.updateProjectionMatrix(); }
 

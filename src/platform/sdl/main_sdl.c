@@ -454,6 +454,8 @@ static app_t *the_app;
 EMSCRIPTEN_KEEPALIVE const int32_t *sr3d_poll(void)
 {
     static int32_t s[20];
+    if (!the_app)                     /* main() failed before the loop */
+        return s;
     const sr_game *g = &the_app->game;
     const sr_play *p = &g->play;
     int pct = 100;

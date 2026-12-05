@@ -106,6 +106,7 @@
       Module.r3d = box3d.checked;
     }).catch(function (e) {
       console.error(e);
+      loaded3d = false;  // let a later tick of the box retry
       showError('3D mode unavailable, playing the classic version (' + e + ')');
     });
   }
