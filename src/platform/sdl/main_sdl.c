@@ -95,7 +95,8 @@ typedef struct {
     SDL_Texture *smooth;      /* web: Scale2x output; NULL = unavailable */
     bool use_smooth;
     bool dirty;               /* framebuffer changed since the last upload */
-    bool see_through;         /* web 3D mode: road viewport left transparent */
+    bool see_through;         /* web: road viewport left transparent */
+    bool hd_bg;               /* web: only the backdrop is (HD picture behind) */
     SDL_AudioDeviceID adev;
     sr_audio *audio;
     int cur_song;
@@ -297,9 +298,22 @@ static void build_see_mask(const sr_assets *as)
     }
 }
 
-/* shift: 0 = 320x200 source, 1 = Scale2x output (mask read at half res) */
+/* HD backdrop mode (web): transparent only where the frame still shows the
+ * original backdrop, so road, ship and effects stay on top of the HD
+ * picture drawn behind the canvas (web/shell.html). */
+static uint8_t frame_mask[SR_SCREEN_W * SR_SCREEN_H];
+
+static const uint8_t *backdrop_mask(const sr_game *g)
+{
+    for (int i = 0; i < SR_SCREEN_W * SR_VIEW_H; i++)
+        frame_mask[i] = see_mask[i] && g->fb.px[i] == g->render.pristine[i];
+    return frame_mask;
+}
+
+/* shift: 0 = 320x200 source, 1 = Scale2x output (mask read at half res);
+ * mask: 1 = transparent, NULL = all opaque */
 static void upload(SDL_Texture *tex, const uint8_t *src, int w, int h,
-                   const uint32_t *pal, bool see_through, int shift)
+                   const uint32_t *pal, const uint8_t *mask, int shift)
 {
     void *pixels;
     int pitch;
@@ -307,9 +321,9 @@ static void upload(SDL_Texture *tex, const uint8_t *src, int w, int h,
         return;
     for (int y = 0; y < h; y++) {
         uint32_t *row = (uint32_t *)((uint8_t *)pixels + y * pitch);
-        const uint8_t *m = see_mask + (y >> shift) * SR_SCREEN_W;
+        const uint8_t *m = mask ? mask + (y >> shift) * SR_SCREEN_W : NULL;
         for (int x = 0; x < w; x++, src++)
-            row[x] = (see_through && m[x >> shift]) ? 0 : pal[*src];
+            row[x] = (m && m[x >> shift]) ? 0 : pal[*src];
     }
     SDL_UnlockTexture(tex);
 }
@@ -322,14 +336,14 @@ static void present(app_t *a)
     if (a->dirty) {
         uint32_t pal[256];
         sr_palette_rgba(a->game.out_pal, pal);
+        const uint8_t *mask = !a->see_through ? NULL
+                            : a->hd_bg ? backdrop_mask(&a->game) : see_mask;
         if (a->use_smooth) {
             static uint8_t x2[SR_SCREEN_W * SR_SCREEN_H * 4];
             sr_scale2x(a->game.fb.px, SR_SCREEN_W, SR_SCREEN_H, x2);
-            upload(tex, x2, SR_SCREEN_W * 2, SR_SCREEN_H * 2, pal,
-                   a->see_through, 1);
+            upload(tex, x2, SR_SCREEN_W * 2, SR_SCREEN_H * 2, pal, mask, 1);
         } else {
-            upload(tex, a->game.fb.px, SR_SCREEN_W, SR_SCREEN_H, pal,
-                   a->see_through, 0);
+            upload(tex, a->game.fb.px, SR_SCREEN_W, SR_SCREEN_H, pal, mask, 0);
         }
         a->dirty = false;
     }
@@ -537,11 +551,14 @@ static void main_loop(void *ud)
             a->use_smooth = smooth;
             a->dirty = true;
         }
-        /* 3D mode: set by web/sr3d.js once its renderer is up */
-        bool see = a->game.state == SR_ST_GAME &&
-                   EM_ASM_INT({ return Module.r3d ? 1 : 0; });
-        if (see != a->see_through) {
-            a->see_through = see;
+        /* 3D mode: set by web/sr3d.js once its renderer is up. HD
+         * backdrop: set by web/shell.html once the world's picture loaded */
+        bool game = a->game.state == SR_ST_GAME;
+        bool r3d = game && EM_ASM_INT({ return Module.r3d ? 1 : 0; });
+        bool hd = game && !r3d && EM_ASM_INT({ return Module.hdbg ? 1 : 0; });
+        if ((r3d || hd) != a->see_through || hd != a->hd_bg) {
+            a->see_through = r3d || hd;
+            a->hd_bg = hd;
             a->dirty = true;
         }
     }
