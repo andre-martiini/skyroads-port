@@ -325,6 +325,13 @@ export function start(glCanvas) {
       if (i >= 320 * 30 && i < 320 * 40) { fr += r; fg += gg; fb += b; }
     }
     g.putImageData(img, 0, 0);
+    // HD background (web/shell.html) when loaded: its top 129 of 138 rows
+    const hd = Module.hdbg && Module.hdimg;
+    if (hd) {
+      c.width = 1920; c.height = Math.round(1920 * 129 * 1.2 / 320);
+      c.getContext('2d').drawImage(hd, 0, 0, hd.naturalWidth,
+        hd.naturalHeight * 129 / 138, 0, 0, c.width, c.height);
+    }
     if (scene.background && scene.background.dispose) scene.background.dispose();
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -355,7 +362,7 @@ export function start(glCanvas) {
       scene.add(road);
       st.tick = -1; cam.init = false;
     }
-    const bkey = roadKey;
+    const bkey = roadKey + (Module.hdbg && Module.hdimg ? Module.hdimg.src : '');
     if (bkey !== bgKey) { bgKey = bkey; setBackground(s); }
 
     // interpolate between the last two 36 Hz ticks for smooth 60+ fps

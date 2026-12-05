@@ -130,6 +130,8 @@ if(EMSCRIPTEN)
   foreach(f manifest.webmanifest icon-192.png icon-512.png sr3d.js)
     configure_file(${CMAKE_SOURCE_DIR}/web/${f} ${CMAKE_BINARY_DIR}/${f} COPYONLY)
   endforeach()
+  # HD world backgrounds (repainted from the originals, see web/bg/README.md)
+  file(COPY ${CMAKE_SOURCE_DIR}/web/bg DESTINATION ${CMAKE_BINARY_DIR})
   return()
 endif()
 
