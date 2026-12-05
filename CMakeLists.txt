@@ -125,9 +125,9 @@ if(EMSCRIPTEN)
   set_target_properties(skyroads PROPERTIES
     SUFFIX ".html"
     COMPILE_FLAGS "-sUSE_SDL=2"
-    LINK_FLAGS "-sUSE_SDL=2 -sALLOW_MEMORY_GROWTH=1 -lidbfs.js --shell-file ${CMAKE_SOURCE_DIR}/web/shell.html ${PRELOAD}")
+    LINK_FLAGS "-sUSE_SDL=2 -sALLOW_MEMORY_GROWTH=1 -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAP32 -lidbfs.js --shell-file ${CMAKE_SOURCE_DIR}/web/shell.html ${PRELOAD}")
   # PWA bits next to skyroads.html (rename it to index.html when publishing)
-  foreach(f manifest.webmanifest icon-192.png icon-512.png)
+  foreach(f manifest.webmanifest icon-192.png icon-512.png sr3d.js)
     configure_file(${CMAKE_SOURCE_DIR}/web/${f} ${CMAKE_BINARY_DIR}/${f} COPYONLY)
   endforeach()
   return()
