@@ -153,6 +153,7 @@ if(WIN32)
 endif()
 
 add_executable(sr_scale_test src/tools/scale_test.c)
+add_executable(sr_lever_test src/tools/lever_test.c)
 add_executable(sr_dump       ${CORE_SRC} src/tools/dump_frames.c)
 add_executable(sr_render_test ${CORE_SRC} src/tools/render_test.c)
 add_executable(sr_demo_test  src/core/lzs.c src/core/assets.c src/core/play.c
@@ -162,4 +163,5 @@ add_executable(sr_music_test src/core/lzs.c src/core/assets.c src/core/audio.c
 
 enable_testing()
 add_test(NAME scale2x COMMAND sr_scale_test)
+add_test(NAME lever COMMAND sr_lever_test)
 add_test(NAME demo_playback COMMAND sr_demo_test ${CMAKE_SOURCE_DIR})

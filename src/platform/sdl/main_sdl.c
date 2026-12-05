@@ -9,6 +9,7 @@
 #include "../../core/game.h"
 #include "../../core/audio.h"
 #include "scale2x.h"
+#include "lever.h"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -107,6 +108,7 @@ typedef struct {
     uint64_t last_counter;
     bool quit;
     bool show_touch;           /* draw on-screen touch controls */
+    int lever;                 /* touch throttle: +1 up, 0 neutral, -1 down */
 } app_t;
 
 #define SR_LOGW (SR_SCREEN_W * 6)
@@ -126,15 +128,14 @@ static const struct { SDL_Scancode sc; int key; } keymap[] = {
 };
 
 /* Touch layout (documented in docs/PORTING.md):
- * D-PAD on the lower left — left/right steer, up = accelerate, down =
- * brake, diagonals combine (steer while accelerating). One big JUMP
- * button under the right thumb. The same controls drive the menus
- * (d-pad = arrows, button = Enter). Tiny top-left corner = ESC,
- * top-right corner = pause. */
+ * LEFT HAND — a throttle lever (up = accelerate, middle = neutral, down =
+ * brake) that stays where it is left while racing, and two tall steering
+ * buttons beside it (see lever.h). One big JUMP button under the right
+ * thumb. In menus the lever is spring-loaded and works as up/down (button
+ * = Enter). Tiny top-left corner = ESC, top-right corner = pause. */
 
 typedef struct {
-    float dx, dy, dr;          /* d-pad center + radius, in pixels */
-    float jx, jy, jr;          /* jump button center + radius */
+    float jx, jy, jr;          /* jump button center + radius, in pixels */
 } touch_geom;
 
 static touch_geom get_touch_geom(app_t *a)
@@ -143,17 +144,15 @@ static touch_geom get_touch_geom(app_t *a)
     SDL_GetWindowSize(a->win, &w, &h);
     touch_geom g;
     float m = (float)(w < h ? w : h);
-    g.dr = m * 0.20f;
-    g.dx = g.dr * 1.35f;
-    g.dy = (float)h - g.dr * 1.35f;
     g.jr = m * 0.13f;
     g.jx = (float)w - g.jr * 1.7f;
     g.jy = (float)h - g.jr * 1.7f;
     return g;
 }
 
-/* Classify a finger position into key flags (writes into out[]). */
-static void touch_classify(app_t *a, float nx, float ny, uint8_t *out)
+/* Classify a finger position into key flags (writes into out[]). Returns 1
+ * if it is on the lever, with its position in *pos. */
+static int touch_classify(app_t *a, float nx, float ny, uint8_t *out, int *pos)
 {
     int w, h;
     SDL_GetWindowSize(a->win, &w, &h);
@@ -162,25 +161,42 @@ static void touch_classify(app_t *a, float nx, float ny, uint8_t *out)
 
     /* corner taps */
     if (py < 0.16f * (float)h) {
-        if (px < 0.12f * (float)w) { out[SR_KEY_ESC] = 1; return; }
-        if (px > 0.88f * (float)w) { out[SR_KEY_PAUSE] = 1; return; }
+        if (px < 0.12f * (float)w) { out[SR_KEY_ESC] = 1; return 0; }
+        if (px > 0.88f * (float)w) { out[SR_KEY_PAUSE] = 1; return 0; }
     }
     /* jump button (generous halo) */
     float jdx = px - g.jx, jdy = py - g.jy;
     if (jdx * jdx + jdy * jdy <= (g.jr * 1.6f) * (g.jr * 1.6f)) {
         out[SR_KEY_JUMP] = 1;
         out[SR_KEY_ENTER] = 1;            /* doubles as select in menus */
-        return;
+        return 0;
     }
-    /* d-pad: independent axes -> 8-way with diagonals */
-    float ddx = px - g.dx, ddy = py - g.dy;
-    if (ddx * ddx + ddy * ddy <= (g.dr * 1.8f) * (g.dr * 1.8f)) {
-        float dead = g.dr * 0.28f;
-        if (ddx < -dead) out[SR_KEY_LEFT] = 1;
-        if (ddx >  dead) out[SR_KEY_RIGHT] = 1;
-        if (ddy < -dead) out[SR_KEY_UP] = 1;
-        if (ddy >  dead) out[SR_KEY_DOWN] = 1;
+    sr_pad_geom pad = sr_pad_layout((float)w, (float)h);
+    switch (sr_pad_hit(&pad, px, py, pos)) {
+    case SR_PAD_LEFT:  out[SR_KEY_LEFT] = 1; break;
+    case SR_PAD_RIGHT: out[SR_KEY_RIGHT] = 1; break;
+    case SR_PAD_LEVER: return 1;
     }
+    return 0;
+}
+
+/* Move the lever (see sr_lever_update) and turn a move into a key press. */
+static void lever_set(app_t *a, int touched, int pos)
+{
+    /* the lever holds its position only while a race is actually running */
+    int racing = a->game.state == SR_ST_GAME && !a->game.paused &&
+                 !a->game.demo_mode && a->game.fade != SR_FADE_OUT;
+    int moved = sr_lever_update(&a->lever, touched, pos, racing);
+    if (moved)
+        a->touch.pressed[moved > 0 ? SR_KEY_UP : SR_KEY_DOWN] = 1;
+}
+
+/* A finger (or the mouse) went down: edge-triggered keys. */
+static void touch_press(app_t *a, float nx, float ny)
+{
+    int pos = 0;
+    if (touch_classify(a, nx, ny, a->touch.pressed, &pos))
+        lever_set(a, 1, pos);
 }
 
 /* Rebuild held-key state from SDL's authoritative finger list each frame
@@ -189,6 +205,7 @@ static void touch_classify(app_t *a, float nx, float ny, uint8_t *out)
 static void touch_update_held(app_t *a)
 {
     memset(a->touch.held, 0, sizeof a->touch.held);
+    int on_lever = 0, pos = 0;
     int ndev = SDL_GetNumTouchDevices();
     for (int d = 0; d < ndev; d++) {
         SDL_TouchID tid = SDL_GetTouchDevice(d);
@@ -196,11 +213,14 @@ static void touch_update_held(app_t *a)
         for (int i = 0; i < nf; i++) {
             SDL_Finger *f = SDL_GetTouchFinger(tid, i);
             if (f)
-                touch_classify(a, f->x, f->y, a->touch.held);
+                on_lever |= touch_classify(a, f->x, f->y, a->touch.held, &pos);
         }
     }
     if (a->mouse_down)
-        touch_classify(a, a->mouse_x, a->mouse_y, a->touch.held);
+        on_lever |= touch_classify(a, a->mouse_x, a->mouse_y, a->touch.held, &pos);
+    lever_set(a, on_lever, pos);
+    a->touch.held[SR_KEY_UP] = a->lever > 0;
+    a->touch.held[SR_KEY_DOWN] = a->lever < 0;
 }
 
 static void pump_events(app_t *a)
@@ -224,7 +244,7 @@ static void pump_events(app_t *a)
             break;
         case SDL_FINGERDOWN:
             /* edge-trigger: menu navigation, ESC/pause, demo-exit taps */
-            touch_classify(a, e.tfinger.x, e.tfinger.y, a->touch.pressed);
+            touch_press(a, e.tfinger.x, e.tfinger.y);
             break;
         /* real mouse mirrors one finger for desktop testing (touch-derived
          * synthetic mouse events are disabled via SDL hint) */
@@ -235,7 +255,7 @@ static void pump_events(app_t *a)
                 a->mouse_down = true;
                 a->mouse_x = (float)e.button.x / (w ? w : 1);
                 a->mouse_y = (float)e.button.y / (h ? h : 1);
-                touch_classify(a, a->mouse_x, a->mouse_y, a->touch.pressed);
+                touch_press(a, a->mouse_x, a->mouse_y);
             }
             break;
         case SDL_MOUSEMOTION:
@@ -369,25 +389,40 @@ static void draw_touch_overlay(app_t *a)
 
     touch_geom g = get_touch_geom(a);
     const uint8_t *held = a->touch.held;
-    float arm = g.dr * 0.62f;          /* half-width of the d-pad cross */
+    sr_pad_geom pad = sr_pad_layout((float)w, (float)h);
 
-    /* d-pad cross: two rounded bars */
-    SDL_FRect hbar = { g.dx - g.dr, g.dy - arm * 0.55f, g.dr * 2, arm * 1.1f };
-    SDL_FRect vbar = { g.dx - arm * 0.55f, g.dy - g.dr, arm * 1.1f, g.dr * 2 };
+    /* tall steering buttons, brighter while held */
+    const sr_rect *arrow[2] = { &pad.left, &pad.right };
+    for (int k = 0; k < 2; k++) {
+        const sr_rect *r = arrow[k];
+        int on = held[k ? SR_KEY_RIGHT : SR_KEY_LEFT];
+        SDL_FRect box = { r->x, r->y, r->w, r->h };
+        SDL_SetRenderDrawColor(a->ren, 30, 30, 40, on ? 170 : 90);
+        SDL_RenderFillRectF(a->ren, &box);
+        chevron(a->ren, (int)(r->x + r->w / 2), (int)(r->y + r->h / 2),
+                (int)(r->w * 0.28f), 2 + k, on ? 255 : 140);
+    }
+
+    /* throttle lever: track, up/down marks and the knob where it was left */
+    const sr_rect *l = &pad.lever;
+    SDL_FRect track = { l->x, l->y, l->w, l->h };
     SDL_SetRenderDrawColor(a->ren, 30, 30, 40, 90);
-    SDL_RenderFillRectF(a->ren, &hbar);
-    SDL_RenderFillRectF(a->ren, &vbar);
-
-    /* arm chevrons, brighter while held */
-    float tip = g.dr * 0.68f, cs = g.dr * 0.22f;
-    chevron(a->ren, (int)(g.dx - tip), (int)g.dy, (int)cs, 2,
-            held[SR_KEY_LEFT] ? 255 : 140);
-    chevron(a->ren, (int)(g.dx + tip), (int)g.dy, (int)cs, 3,
-            held[SR_KEY_RIGHT] ? 255 : 140);
-    chevron(a->ren, (int)g.dx, (int)(g.dy - tip), (int)cs, 0,
-            held[SR_KEY_UP] ? 255 : 140);
-    chevron(a->ren, (int)g.dx, (int)(g.dy + tip), (int)cs, 1,
-            held[SR_KEY_DOWN] ? 255 : 140);
+    SDL_RenderFillRectF(a->ren, &track);
+    float lcx = l->x + l->w / 2, lcy = l->y + l->h / 2;
+    chevron(a->ren, (int)lcx, (int)(l->y + l->h * 0.08f), (int)(l->w * 0.18f),
+            0, 120);
+    chevron(a->ren, (int)lcx, (int)(l->y + l->h * 0.92f), (int)(l->w * 0.18f),
+            1, 120);
+    SDL_FRect knob = { l->x + l->w * 0.08f,
+                       lcy - a->lever * l->h * 0.28f - l->h * 0.11f,
+                       l->w * 0.84f, l->h * 0.22f };
+    if (a->lever > 0)
+        SDL_SetRenderDrawColor(a->ren, 80, 220, 120, 200);
+    else if (a->lever < 0)
+        SDL_SetRenderDrawColor(a->ren, 240, 90, 80, 200);
+    else
+        SDL_SetRenderDrawColor(a->ren, 220, 220, 230, 150);
+    SDL_RenderFillRectF(a->ren, &knob);
 
     /* jump button */
     int jheld = held[SR_KEY_JUMP];
