@@ -10,11 +10,14 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // sr3d_poll() field order (main_sdl.c)
 const F = { active: 0, cells: 1, rows: 2, pal: 3, road: 4, tick: 5, x: 6, y: 7,
   z: 8, expl: 9, end: 10, fade: 11, pristine: 12, gpal: 13, tunnel: 14,
-  speed: 15, xvel: 16, yvel: 17, paused: 18 };
+  speed: 15, xvel: 16, yvel: 17, paused: 18,
+  // dashboard readings (sr_hud_read in hud.c), in this order
+  hud: 20 };
 
 // World units: one road column = 1. Heights use the original's screen
 // scale (a column is ~30 px wide at the ship row), so a half block is
@@ -25,6 +28,12 @@ const VY = 1 / 30, ROW = 1.7, HALF = 20 * VY, FULL = 40 * VY, SLAB = 7 * VY;
 // the ship (0.12 tall) touching it looks like hitting the ceiling.
 const ARCH_W = 0.33, ARCH_H = 0.3;
 const TICK_MS = 1000 * 6628 * 5 / 1193182;   // 36.0036 Hz game tick
+// The original's fixed view, fitted to its baked span tables (row tops in
+// re/notes/renderer.md section 4.4, rms 0.2 px): no pitch, horizon at row
+// 9.66 of 200, focal length 177.7 px of 320 (VGA rows are 1.2 px tall),
+// eye 2.7 above the floor and 2.544 rows behind the ship, always over the
+// centre of the road.
+const CAM_H = 2.7, CAM_BACK = 2.544 * ROW, HORIZON = 9.66 / 200, FOCAL = 177.7 / 320;
 const TUN_OUTER = [0x20,0x20,0x20,0x20,0x20,0x20,0x20,0x20,0x20,0x20,0x20,0x20,
   0x20,0x20,0x20,0x20,0x20,0x1f,0x1f,0x1f,0x1f,0x1f,0x1e,0x1e];
 
@@ -42,8 +51,8 @@ function vga(pal, i) {               // 6-bit VGA DAC entry -> THREE.Color
 }
 function neon(c) {                   // bright, saturated edge colour
   const hsl = {}; c.getHSL(hsl);
-  return new THREE.Color().setHSL(hsl.h, Math.min(1, hsl.s * 1.3 + 0.2),
-    Math.min(0.8, hsl.l * 0.6 + 0.45));
+  return new THREE.Color().setHSL(hsl.h, Math.min(1, hsl.s * 1.2 + 0.15),
+    Math.min(0.7, hsl.l * 0.55 + 0.4));
 }
 
 // ---- tile templates (one column wide, one row long, near edge at z=0) ----
@@ -154,19 +163,11 @@ function buildRoad(cells, rows, pal) {
     group.add(new THREE.Mesh(mergeGeometries(solids),
       new THREE.MeshBasicMaterial({ vertexColors: true })));
     group.add(new THREE.LineSegments(mergeGeometries(lines),
-      // colour > 1 so the bloom pass picks out the edges (HDR target)
-      new THREE.LineBasicMaterial({ vertexColors: true, color: new THREE.Color(2.2, 2.2, 2.2) })));
+      // colour a bit over 1 so the bloom pass picks out the edges, softly
+      new THREE.LineBasicMaterial({ vertexColors: true, color: new THREE.Color(1.25, 1.25, 1.25) })));
   }
   solids.forEach(g => g.dispose()); lines.forEach(g => g.dispose());
   return group;
-}
-
-// is there a tunnel roof over column x of the row at z?
-function roofed(cells, rows, wx, wz) {
-  const r = Math.floor(-wz / ROW), c = Math.floor(wx + 3.5);
-  if (r < 0 || r >= rows || c < 0 || c > 6) return false;
-  const shape = (cells[r * 7 + c] >> 8) & 0xf;
-  return shape === 1 || shape === 3 || shape === 5;
 }
 
 // ground height under (x, z) for the ship's shadow; null over a hole
@@ -180,41 +181,115 @@ function groundAt(cells, rows, wx, wz, shipY) {
 }
 
 // ---- the ship ----------------------------------------------------------
+// Top-view outline (x right, y towards the tail; the nose is at -y) laid
+// flat and extruded upwards from height y0, with a soft bevel.
+function slab(shape, y0, depth, bevel) {
+  const g = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: true,
+    bevelThickness: bevel, bevelSize: bevel, bevelSegments: 3, curveSegments: 16 });
+  g.rotateX(Math.PI / 2);               // shape y -> z, extrusion -> -y
+  g.translate(0, y0 + depth, 0);
+  return g;
+}
+// Sleek fighter in the original's colours (silver hull, blue wings and
+// canopy, red trim, twin engines). Fits the tunnel bore after scaling.
 function buildShip() {
   const ship = new THREE.Group();
-  const hull = new THREE.Shape();   // top view, nose towards -z
-  hull.moveTo(0, -0.5); hull.lineTo(0.16, -0.18); hull.lineTo(0.3, 0.2);
-  hull.lineTo(0.3, 0.36); hull.lineTo(-0.3, 0.36); hull.lineTo(-0.3, 0.2);
-  hull.lineTo(-0.16, -0.18); hull.closePath();
-  const hg = new THREE.ExtrudeGeometry(hull, { depth: 0.1, bevelEnabled: true,
-    bevelThickness: 0.03, bevelSize: 0.03, bevelSegments: 2 });
-  hg.rotateX(Math.PI / 2); hg.translate(0, 0.14, 0);
-  const metal = new THREE.MeshStandardMaterial({ color: 0xb8c4d6, metalness: 0.6, roughness: 0.3 });
-  ship.add(new THREE.Mesh(hg, metal));
-  const cockpit = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 10),
-    new THREE.MeshStandardMaterial({ color: 0x1a4cff, emissive: 0x0a2a90, metalness: 0.2, roughness: 0.1 }));
-  cockpit.scale.set(1, 0.6, 1.9); cockpit.position.set(0, 0.16, -0.05);
-  ship.add(cockpit);
-  const stripe = new THREE.MeshBasicMaterial({ color: 0x40f0ff });
+  const hullMat = new THREE.MeshPhysicalMaterial({ color: 0xd9e0ea, metalness: 0.6,
+    roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.12 });
+  const wingMat = new THREE.MeshPhysicalMaterial({ color: 0x2456d6, metalness: 0.45,
+    roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.2 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x232a36, metalness: 0.8, roughness: 0.4 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0xe8332a, metalness: 0.3,
+    roughness: 0.35, emissive: 0x5a0a06 });
+  const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x0a1a3a, metalness: 0.2,
+    roughness: 0.04, clearcoat: 1, emissive: 0x0b2d6b, emissiveIntensity: 0.5 });
+  const add = (geo, mat, f) => { const m = new THREE.Mesh(geo, mat); if (f) f(m); ship.add(m); return m; };
+
+  // fuselage: long pointed body
+  const body = new THREE.Shape();
+  body.moveTo(0, -0.56);
+  body.bezierCurveTo(0.045, -0.48, 0.09, -0.26, 0.1, -0.02);
+  body.lineTo(0.09, 0.34);
+  body.lineTo(-0.09, 0.34);
+  body.lineTo(-0.1, -0.02);
+  body.bezierCurveTo(-0.09, -0.26, -0.045, -0.48, 0, -0.56);
+  add(slab(body, 0.045, 0.05, 0.03), hullMat);
+
+  // swept wings, one piece under the body
+  const wing = new THREE.Shape();
+  wing.moveTo(0.05, -0.3);
+  wing.lineTo(0.32, 0.08); wing.lineTo(0.34, 0.3); wing.lineTo(0.28, 0.34);
+  wing.lineTo(-0.28, 0.34); wing.lineTo(-0.34, 0.3); wing.lineTo(-0.32, 0.08);
+  wing.lineTo(-0.05, -0.3);
+  wing.closePath();
+  add(slab(wing, 0.04, 0.014, 0.01), wingMat);
+
+  // red leading-edge strakes and wingtip pods
   for (const sx of [-1, 1]) {
-    const s = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.02, 0.42), stripe);
-    s.position.set(sx * 0.2, 0.15, 0.1); s.rotation.y = sx * 0.33;
-    ship.add(s);
+    const strake = new THREE.Shape();
+    strake.moveTo(0.06 * sx, -0.31); strake.lineTo(0.33 * sx, 0.07);
+    strake.lineTo(0.31 * sx, 0.1); strake.lineTo(0.05 * sx, -0.24);
+    strake.closePath();
+    add(slab(strake, 0.056, 0.004, 0.004), trimMat);
+    add(new THREE.CapsuleGeometry(0.022, 0.2, 4, 12), darkMat, m => {
+      m.rotation.x = Math.PI / 2; m.position.set(0.335 * sx, 0.06, 0.2);
+    });
+    add(new THREE.SphereGeometry(0.014, 10, 8),
+      new THREE.MeshBasicMaterial({ color: sx < 0 ? 0xff5040 : 0x50ff80 }),
+      m => m.position.set(0.335 * sx, 0.06, 0.08));
   }
-  const flameMat = new THREE.MeshBasicMaterial({ color: 0xff8a2a, transparent: true,
-    opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false });
+
+  // canopy
+  add(new THREE.SphereGeometry(0.07, 28, 16), glassMat, m => {
+    m.scale.set(1, 0.6, 2.6); m.position.set(0, 0.125, -0.12);
+  });
+
+  // twin tail fins, canted outwards
+  const fin = new THREE.Shape();
+  fin.moveTo(0, 0); fin.lineTo(0.15, 0); fin.lineTo(0.14, 0.085); fin.lineTo(0.09, 0.085);
+  fin.closePath();
+  for (const sx of [-1, 1]) {
+    const g = new THREE.ExtrudeGeometry(fin, { depth: 0.012, bevelEnabled: false });
+    g.translate(0, 0, -0.006);
+    g.rotateY(-Math.PI / 2);          // length along +z (towards the tail)
+    g.rotateZ(-0.3 * sx);             // cant outwards from the root
+    add(g, wingMat, m => m.position.set(0.075 * sx, 0.11, 0.18));
+  }
+
+  // twin engines with glowing rings and flames
+  const ringMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.55, 0.9, 1.15) });
+  const flameMat = new THREE.MeshBasicMaterial({ color: 0x5ab8ff, transparent: true,
+    opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false });
   const flames = [];
-  for (const sx of [-0.17, 0.17]) {
-    const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.08, 12),
-      new THREE.MeshStandardMaterial({ color: 0x333a44, emissive: 0x552200 }));
-    nozzle.rotation.x = Math.PI / 2; nozzle.position.set(sx, 0.09, 0.4);
-    ship.add(nozzle);
-    const f = new THREE.Mesh(new THREE.ConeGeometry(0.05, 1, 10), flameMat);
-    f.geometry.translate(0, -0.5, 0); f.rotation.x = -Math.PI / 2;
-    f.position.set(sx, 0.09, 0.44);
-    ship.add(f); flames.push(f);
+  for (const sx of [-0.125, 0.125]) {
+    add(new THREE.CylinderGeometry(0.05, 0.058, 0.3, 24), darkMat, m => {
+      m.rotation.x = Math.PI / 2; m.position.set(sx, 0.085, 0.22);
+    });
+    add(new THREE.TorusGeometry(0.046, 0.01, 8, 24), trimMat, m => {
+      m.position.set(sx, 0.085, 0.1);
+    });
+    add(new THREE.CircleGeometry(0.042, 24), ringMat, m => m.position.set(sx, 0.085, 0.372));
+    const f = add(new THREE.ConeGeometry(0.036, 1, 16), flameMat, m => {
+      m.geometry.translate(0, -0.5, 0); m.rotation.x = -Math.PI / 2;
+      m.position.set(sx, 0.085, 0.38);
+    });
+    flames.push(f);
   }
   ship.userData.flames = flames;
+  // Under a tunnel roof the fixed camera can't see the ship (the original
+  // drew it through the roof): a faint outline shows it where the road
+  // hides it. Drawn after the road and before the ship (render order), it
+  // only passes where the road is nearer (GreaterDepth).
+  const ghost = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.1, 0.3, 0.42),
+    blending: THREE.AdditiveBlending, depthWrite: false, depthFunc: THREE.GreaterDepth });
+  for (const m of [...ship.children]) {
+    m.renderOrder = 2;
+    if (m.material === flameMat) continue;
+    const g = new THREE.Mesh(m.geometry, ghost);
+    g.position.copy(m.position); g.quaternion.copy(m.quaternion); g.scale.copy(m.scale);
+    g.renderOrder = 1;
+    ship.add(g);
+  }
   ship.scale.setScalar(0.8);          // clears the tunnel bore
   return ship;
 }
@@ -229,6 +304,173 @@ function glowTexture() {
   return t;
 }
 
+// ---- dashboard -------------------------------------------------------------
+// Replaces the original dashboard art in 3D mode, with exactly its
+// readings (sr_hud_read): speed 34 segments, oxygen and fuel 10 each, road
+// progress 30 steps, JUMP-O-MASTER (IDLE / IN USE) and GRAV-O-METER. Drawn
+// on a 2D canvas between the scene and the game canvas, so the touch
+// controls stay on top; repainted only when a reading or the size changes.
+const UI_FONT = "'Segoe UI', Roboto, system-ui, sans-serif";
+const NUM_FONT = "ui-monospace, 'Cascadia Mono', Consolas, 'Roboto Mono', monospace";
+
+function speedColor(t) {              // 0..1 -> cyan, green, amber, red
+  const stops = [[0, [60, 220, 255]], [0.45, [90, 255, 150]], [0.75, [255, 200, 60]], [1, [255, 70, 60]]];
+  let i = 1;
+  while (i < stops.length - 1 && t > stops[i][0]) i++;
+  const [t0, a] = stops[i - 1], [t1, b] = stops[i], k = (t - t0) / (t1 - t0);
+  return `rgb(${a.map((v, j) => Math.round(v + (b[j] - v) * k)).join(',')})`;
+}
+
+function roundRect(g, x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+}
+
+// segmented arc: n cells from angle a0 to a1, the first `lit` coloured
+function arcGauge(g, cx, cy, r, width, a0, a1, n, lit, color) {
+  const step = (a1 - a0) / n, gap = Math.min(0.025, Math.abs(step) * 0.22) * Math.sign(step);
+  g.lineWidth = width; g.lineCap = 'butt';
+  for (let i = 0; i < n; i++) {
+    const s = a0 + i * step + gap / 2, e = a0 + (i + 1) * step - gap / 2;
+    g.beginPath();
+    g.arc(cx, cy, r, Math.min(s, e), Math.max(s, e));
+    if (i < lit) {
+      g.strokeStyle = color(i); g.shadowColor = g.strokeStyle; g.shadowBlur = width * 0.6;
+    } else {
+      g.strokeStyle = 'rgba(160,190,230,0.13)'; g.shadowBlur = 0;
+    }
+    g.stroke();
+  }
+  g.shadowBlur = 0;
+}
+
+function label(g, text, x, y, size, color, align = 'center') {
+  g.font = `600 ${size}px ${UI_FONT}`; g.fillStyle = color;
+  g.textAlign = align; g.textBaseline = 'middle';
+  if ('letterSpacing' in g) g.letterSpacing = `${(size * 0.12).toFixed(1)}px`;
+  g.fillText(text, x, y);
+  if ('letterSpacing' in g) g.letterSpacing = '0px';
+}
+
+function makePanel(after) {
+  const cv = document.createElement('canvas');
+  cv.id = 'hud3d';
+  Object.assign(cv.style, { position: 'fixed', zIndex: 0, pointerEvents: 'none', display: 'none' });
+  after.after(cv);
+  const g = cv.getContext('2d');
+  let box = null, key = '';
+
+  function place() {                  // over the dashboard area of the 4:3 picture
+    const w = innerWidth, h = innerHeight, sc = Math.min(w / 1920, h / 1440);
+    const pw = 1920 * sc, ph = 1440 * sc;
+    const bw = pw * 0.84, bh = ph * 0.27;
+    box = { x: (w - bw) / 2, y: (h + ph) / 2 - bh - ph * 0.02, w: bw, h: bh };
+    const top = ph * 0.06;             // room for the speed dial above the panel
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    cv.style.left = box.x + 'px'; cv.style.top = box.y - top + 'px';
+    cv.style.width = bw + 'px'; cv.style.height = bh + top + 'px';
+    cv.width = Math.round(bw * dpr); cv.height = Math.round((bh + top) * dpr);
+    box.top = top; box.dpr = dpr;
+    key = '';
+  }
+  addEventListener('resize', place);
+  place();
+
+  function draw(v) {
+    const k = v.join(',');
+    if (k === key) return;
+    key = k;
+    const [speed, oxy, fuel, prog, jump, grav] = v;
+    const { w, h, top, dpr } = box;
+    g.setTransform(dpr, 0, 0, dpr, 0, top * dpr);
+    g.clearRect(0, -top, w, h + top);
+    const u = h / 100;                // layout unit
+
+    // glass body with a raised centre and a cyan rim
+    const R = Math.min(h * 0.46, w * 0.17), cx = w / 2, cy = h * 0.5;
+    const sh = w * 0.5 - R * 1.35;    // width of each side wing
+    g.beginPath();
+    g.moveTo(0, h * 0.3);
+    g.quadraticCurveTo(0, h * 0.12, u * 10, h * 0.12);
+    g.lineTo(sh, h * 0.12);
+    g.bezierCurveTo(sh + R * 0.3, h * 0.12, cx - R * 1.1, cy - R * 1.18, cx, cy - R * 1.18);
+    g.bezierCurveTo(cx + R * 1.1, cy - R * 1.18, w - sh - R * 0.3, h * 0.12, w - sh, h * 0.12);
+    g.lineTo(w - u * 10, h * 0.12);
+    g.quadraticCurveTo(w, h * 0.12, w, h * 0.3);
+    g.lineTo(w, h - u * 8); g.quadraticCurveTo(w, h, w - u * 8, h);
+    g.lineTo(u * 8, h); g.quadraticCurveTo(0, h, 0, h - u * 8);
+    g.closePath();
+    const bg = g.createLinearGradient(0, -top, 0, h);
+    bg.addColorStop(0, 'rgba(22,34,58,0.86)'); bg.addColorStop(1, 'rgba(6,10,20,0.92)');
+    g.fillStyle = bg; g.fill();
+    g.lineWidth = Math.max(1, u * 0.9); g.strokeStyle = 'rgba(90,200,255,0.55)'; g.stroke();
+
+    const dim = 'rgba(170,200,235,0.72)';
+    // road progress: 30 cells along the top of the left wing
+    const px0 = u * 9, pw = sh - u * 12, py = h * 0.27, phh = u * 6;
+    label(g, 'ROAD', px0, py - u * 8, u * 7, dim, 'left');
+    const cw = pw / 30;
+    for (let i = 0; i < 30; i++) {
+      g.fillStyle = i < prog ? 'rgb(120,170,255)' : 'rgba(160,190,230,0.13)';
+      g.fillRect(px0 + i * cw + cw * 0.12, py, cw * 0.76, phh);
+    }
+
+    // GRAV-O-METER: digital readout, left wing
+    const lx = sh * 0.5 + u * 2;
+    label(g, 'GRAV-O-METER', lx, h * 0.5, u * 7.5, dim);
+    roundRect(g, lx - sh * 0.36, h * 0.6, sh * 0.72, h * 0.3, u * 5);
+    g.fillStyle = 'rgba(0,0,0,0.45)'; g.fill();
+    g.strokeStyle = 'rgba(90,200,255,0.3)'; g.lineWidth = Math.max(1, u * 0.6); g.stroke();
+    g.font = `700 ${u * 20}px ${NUM_FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = 'rgb(120,235,255)'; g.shadowColor = 'rgba(80,220,255,0.8)'; g.shadowBlur = u * 4;
+    g.fillText(String(grav), lx, h * 0.755);
+    g.shadowBlur = 0;
+
+    // JUMP-O-MASTER: status lamp, right wing
+    const rx = w - sh * 0.5 - u * 2;
+    label(g, 'JUMP-O-MASTER', rx, h * 0.5, u * 7.5, dim);
+    roundRect(g, rx - sh * 0.36, h * 0.6, sh * 0.72, h * 0.3, u * 5);
+    if (jump) {
+      g.fillStyle = 'rgba(255,170,40,0.22)'; g.fill();
+      g.strokeStyle = 'rgba(255,190,80,0.9)';
+    } else {
+      g.fillStyle = 'rgba(0,0,0,0.45)'; g.fill();
+      g.strokeStyle = 'rgba(90,200,255,0.3)';
+    }
+    g.lineWidth = Math.max(1, u * 0.6); g.stroke();
+    g.font = `700 ${u * 13}px ${UI_FONT}`;
+    g.fillStyle = jump ? 'rgb(255,205,110)' : 'rgba(170,200,235,0.55)';
+    if (jump) { g.shadowColor = 'rgba(255,170,40,0.9)'; g.shadowBlur = u * 4; }
+    g.fillText(jump ? 'IN USE' : 'IDLE', rx, h * 0.755);
+    g.shadowBlur = 0;
+
+    // centre dial: speed ring, oxygen (left) and fuel (right) inside
+    const dial = g.createRadialGradient(cx, cy, R * 0.2, cx, cy, R * 1.1);
+    dial.addColorStop(0, 'rgba(10,18,34,0.95)'); dial.addColorStop(1, 'rgba(18,30,52,0.95)');
+    g.beginPath(); g.arc(cx, cy, R * 1.08, 0, Math.PI * 2);
+    g.fillStyle = dial; g.fill();
+    g.strokeStyle = 'rgba(90,200,255,0.45)'; g.lineWidth = Math.max(1, u * 0.7); g.stroke();
+    const A0 = Math.PI * 0.75, A1 = Math.PI * 2.25;          // 270 degrees, gap at the bottom
+    arcGauge(g, cx, cy, R * 0.9, R * 0.17, A0, A1, 34, speed, i => speedColor(i / 33));
+    const low = (n) => n <= 2;
+    arcGauge(g, cx, cy, R * 0.6, R * 0.12, Math.PI * 0.62, Math.PI * 1.38, 10, oxy,
+      () => low(oxy) ? 'rgb(255,80,70)' : 'rgb(80,190,255)');
+    arcGauge(g, cx, cy, R * 0.6, R * 0.12, Math.PI * 0.38, -Math.PI * 0.38, 10, fuel,
+      () => low(fuel) ? 'rgb(255,80,70)' : 'rgb(255,190,70)');
+    label(g, 'O₂', cx - R * 0.24, cy - R * 0.05, R * 0.17, 'rgb(120,200,255)');
+    label(g, 'FUEL', cx + R * 0.24, cy - R * 0.05, R * 0.13, 'rgb(255,200,100)');
+    label(g, 'SPEED', cx, cy + R * 0.78, R * 0.15, dim);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  return {
+    show(on) { cv.style.display = on ? 'block' : 'none'; if (on) key = ''; },
+    fade(o) { cv.style.opacity = o; },
+    draw,
+  };
+}
+
 // ---- runtime -------------------------------------------------------------
 export function start(glCanvas) {
   const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true,
@@ -237,8 +479,12 @@ export function start(glCanvas) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(55, 1, 0.05, 120);
   scene.fog = new THREE.Fog(0x000000, 30, 70);
-  scene.add(new THREE.AmbientLight(0xffffff, 0.8));
-  const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+  // studio reflections for the ship's paint (the road is unlit)
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  pmrem.dispose();
+  scene.add(new THREE.AmbientLight(0xffffff, 0.3));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.8);
   sun.position.set(-2, 6, 4);
   scene.add(sun);
 
@@ -252,7 +498,7 @@ export function start(glCanvas) {
   scene.add(shadow);
   const under = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 1.6),
     new THREE.MeshBasicMaterial({ map: glowTex, color: 0x30e0ff, transparent: true,
-      opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }));
+      opacity: 0.25, blending: THREE.AdditiveBlending, depthWrite: false }));
   under.rotation.x = -Math.PI / 2;
   scene.add(under);
 
@@ -274,7 +520,7 @@ export function start(glCanvas) {
   const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
   const composer = new EffectComposer(renderer, target);
   composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.9, 0.4, 0.9);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.4, 0.3, 0.95);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
   let useBloom = !/[?&]nobloom/.test(location.search);
@@ -282,7 +528,7 @@ export function start(glCanvas) {
   let road = null, roadKey = '', cells = null, rows = 0;
   let bgKey = '';
   const st = { prev: null, cur: null, tick: -1 };
-  const cam = { x: 0, y: 1, fov: 55, init: false };
+  const panel = makePanel(glCanvas);
   const stats = { frames: 0, ema: 16, slow: 0, bloom: useBloom, active: false };
   window.__sr3d = stats;
 
@@ -290,13 +536,14 @@ export function start(glCanvas) {
     const w = innerWidth, h = innerHeight;
     renderer.setSize(w, h, false);
     composer.setSize(w, h);
-    // frame the view on the screen area above the dashboard: the game
-    // picture is 4:3 letterboxed (SDL logical size 1920x1440) and the
-    // dashboard starts at picture row 129 of 200. V = virtual image height
-    // the field of view spans, c = where its centre sits on the canvas.
-    const sc = Math.min(w / 1920, h / 1440);
-    const dashTop = (h - 1440 * sc) / 2 + 1440 * sc * 129 / 200;
-    const V = Math.min(h, dashTop * 1.55), c = dashTop * 0.38;
+    // the original's lens on the 4:3 game picture (SDL logical size
+    // 1920x1440, letterboxed): f = focal length in canvas pixels, c = the
+    // horizon row. V = virtual image height centred on the horizon, of
+    // which the canvas is a window.
+    const sc = Math.min(w / 1920, h / 1440), pw = 1920 * sc, ph = 1440 * sc;
+    const f = FOCAL * pw, c = (h - ph) / 2 + HORIZON * ph;
+    const V = 2 * Math.max(c, h - c);
+    camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(V / 2 / f));
     camera.aspect = w / V;
     camera.setViewOffset(w, V, 0, V / 2 - c, w, h);
     camera.updateProjectionMatrix();
@@ -343,10 +590,11 @@ export function start(glCanvas) {
   function frame(now) {
     requestAnimationFrame(frame);
     if (!Module._sr3d_poll) return;
-    const p = Module._sr3d_poll() >> 2, s = heap32().subarray(p, p + 20);
+    const p = Module._sr3d_poll() >> 2, s = heap32().subarray(p, p + 26);
     const active = !!Module.r3d && s[F.active] === 1;
     if (active !== stats.active) {
       glCanvas.style.display = active ? 'block' : 'none';
+      panel.show(active);
       stats.active = active;
     }
     if (!active) return;
@@ -360,7 +608,7 @@ export function start(glCanvas) {
       if (road) { scene.remove(road); road.traverse(o => o.geometry && o.geometry.dispose()); }
       road = buildRoad(cells, rows, pal);
       scene.add(road);
-      st.tick = -1; cam.init = false;
+      st.tick = -1;
     }
     const bkey = roadKey + (Module.hdbg && Module.hdimg ? Module.hdimg.src : '');
     if (bkey !== bgKey) { bgKey = bkey; setBackground(s); }
@@ -383,7 +631,7 @@ export function start(glCanvas) {
     ship.rotation.x = s[F.tunnel] ? 0 : THREE.MathUtils.clamp(s[F.yvel] / 2500, -0.35, 0.35);
     const speed = s[F.speed] / 0x2aaa;
     const flick = 0.75 + 0.25 * Math.sin(now * 0.05);
-    for (const f of ship.userData.flames) f.scale.set(1, 0.15 + speed * 0.9 * flick, 1);
+    for (const f of ship.userData.flames) f.scale.set(1, 0.12 + speed * 0.6 * flick, 1);
 
     const gy = groundAt(cells, rows, px, pz, py);
     shadow.visible = under.visible = ship.visible && gy != null && !s[F.tunnel];
@@ -392,7 +640,7 @@ export function start(glCanvas) {
       shadow.position.set(px, gy + 0.005, pz);
       shadow.material.opacity = 0.55 / (1 + h * 2);
       under.position.set(px, gy + 0.01, pz);
-      under.material.opacity = 0.5 / (1 + h * 3);
+      under.material.opacity = 0.25 / (1 + h * 3);
     }
 
     sparks.visible = expl > 0;
@@ -405,19 +653,13 @@ export function start(glCanvas) {
       sparks.material.opacity = Math.max(0, 1 - expl / 45);
     }
 
-    // chase camera: eases sideways, widens with speed
-    // dips into the bore when a tunnel is around the ship
-    // (only at bore height: riding on top of a bored block keeps it high)
-    const low = s[F.tunnel] || (py < ARCH_H &&
-      [-ROW, 0, ROW, 2 * ROW].some(o => roofed(cells, rows, px, pz + o)));
-    const tx = low ? px : px * 0.7, ty = low ? 0.2 : Math.max(0, py) * 0.6 + 1.25;
-    if (!cam.init) { cam.x = tx; cam.y = ty; cam.init = true; }
-    cam.x += (tx - cam.x) * (low ? 0.3 : 0.12); cam.y += (ty - cam.y) * (low ? 0.25 : 0.08);
-    camera.position.set(cam.x, cam.y, pz + 3.6);
-    camera.lookAt(px * 0.85 + (cam.x - tx) * 0.3, Math.max(0, py) * 0.5 + (low ? 0.15 : 0.45), pz - 6);
-    const fov = 55 + speed * 12;
-    if (Math.abs(fov - camera.fov) > 0.05) { camera.fov += (fov - camera.fov) * 0.1; camera.updateProjectionMatrix(); }
+    // fixed camera, as in the original: follows the ship along the road
+    // only, never turns, rises or swings sideways
+    camera.position.set(0, CAM_H, pz + CAM_BACK);
+    camera.lookAt(0, CAM_H, pz - 10);
 
+    panel.draw(Array.from(s.subarray(F.hud, F.hud + 6)));
+    panel.fade(s[F.fade] / 100);
     glCanvas.style.opacity = s[F.fade] / 100;
     if (useBloom) composer.render(); else renderer.render(scene, camera);
 

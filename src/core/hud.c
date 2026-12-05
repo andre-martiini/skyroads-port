@@ -57,14 +57,42 @@ static void draw_digit(sr_fb *fb, int x, int y, int d)
         }
 }
 
-void sr_hud_draw(sr_fb *fb, const sr_assets *a, const uint8_t *pristine,
-                 const sr_play *p, uint32_t tick)
+void sr_hud_read(const sr_play *p, sr_hud_values *v)
 {
     /* speedometer: 34 segments, displayed speed excludes autopilot delta */
     int32_t disp = p->speed - p->ap_delta;
     if (disp < 0) disp = 0;
-    int sp_segs = (int)(disp / 0x141);
-    if (sp_segs > 34) sp_segs = 34;
+    v->speed = (int)(disp / 0x141);
+    if (v->speed > 34) v->speed = 34;
+    /* oxygen / fuel: ceil(qty/3000), 10 segments */
+    v->oxy = (p->oxy + 0xbb7) / 0xbb8;
+    v->fuel = (p->fuel + 0xbb7) / 0xbb8;
+    if (v->oxy > 10) v->oxy = 10;
+    if (v->fuel > 10) v->fuel = 10;
+    if (v->oxy < 0) v->oxy = 0;
+    if (v->fuel < 0) v->fuel = 0;
+    /* progress bar: 30 columns */
+    int rows = p->road->rows, steps = 0;
+    if (rows > 3) {
+        int32_t denom = (int32_t)(((int64_t)(rows - 3) << 16) / 30);
+        if (denom > 0)
+            steps = (int)(((int64_t)p->z - 0x30000) / denom);
+    }
+    if (steps < 0) steps = 0;
+    if (steps > 29) steps = 29;
+    v->progress = steps;
+    v->jump = p->ap_light ? 1 : 0;
+    /* GRAV-O-METER: (g-3)*100 */
+    v->grav = ((int)p->road->gravity - 3) * 100;
+    if (v->grav < 0) v->grav = 0;
+}
+
+void sr_hud_draw(sr_fb *fb, const sr_assets *a, const uint8_t *pristine,
+                 const sr_play *p, uint32_t tick)
+{
+    sr_hud_values v;
+    sr_hud_read(p, &v);
+    int sp_segs = v.speed;
     for (int i = 0; i < 34; i++) {
         seg_rec r;
         if (!speed_rec(a, i, &r))
@@ -72,11 +100,8 @@ void sr_hud_draw(sr_fb *fb, const sr_assets *a, const uint8_t *pristine,
         draw_cells(fb, pristine, r.ofs, r.w, r.h, r.cells,
                    0x5e, 0x5f, i < sp_segs);
     }
-    /* oxygen (left) / fuel (right): ceil(qty/3000), 10 segments */
-    int oxy_segs = (p->oxy + 0xbb7) / 0xbb8;
-    int ful_segs = (p->fuel + 0xbb7) / 0xbb8;
-    if (oxy_segs > 10) oxy_segs = 10;
-    if (ful_segs > 10) ful_segs = 10;
+    /* oxygen (left) / fuel (right) */
+    int oxy_segs = v.oxy, ful_segs = v.fuel;
     for (int i = 0; i < 10; i++) {
         const sr_gauge_seg *s = &a->oxy[i];
         draw_cells(fb, pristine, s->screen_ofs, s->w, s->h, s->cells,
@@ -86,16 +111,7 @@ void sr_hud_draw(sr_fb *fb, const sr_assets *a, const uint8_t *pristine,
                    0x5e, 0x5f, i < ful_segs);
     }
     /* progress bar: 30 columns at x=0x2a.., slot height probed from art */
-    int rows = p->road->rows;
-    int steps = 0;
-    if (rows > 3) {
-        int32_t denom = (int32_t)(((int64_t)(rows - 3) << 16) / 30);
-        if (denom > 0)
-            steps = (int)(((int64_t)p->z - 0x30000) / denom);
-    }
-    if (steps < 0) steps = 0;
-    if (steps > 29) steps = 29;
-    for (int i = 0; i < steps; i++) {
+    for (int i = 0; i < v.progress; i++) {
         int x = 0x2a + i;
         int y = 143;
         uint8_t slot = pristine[y * 320 + x];
@@ -107,7 +123,7 @@ void sr_hud_draw(sr_fb *fb, const sr_assets *a, const uint8_t *pristine,
     }
     /* jump-o-master light: 26x5 at (203,156) */
     {
-        const uint8_t *st = sr_aplight[p->ap_light ? 1 : 0];
+        const uint8_t *st = sr_aplight[v.jump];
         for (int j = 0; j < 5; j++)
             for (int i = 0; i < 26; i++) {
                 uint8_t v = st[j * 26 + i];
@@ -118,8 +134,7 @@ void sr_hud_draw(sr_fb *fb, const sr_assets *a, const uint8_t *pristine,
     /* GRAV-O-METER: 4 digits at (0x60,0x9c), value (g-3)*100, leading-zero
      * suppression */
     {
-        int value = ((int)p->road->gravity - 3) * 100;
-        if (value < 0) value = 0;
+        int value = v.grav;
         static const int div[4] = { 1, 10, 100, 1000 };
         for (int si = 0; si < 4; si++) {
             int d = (value / div[si]) % 10;
