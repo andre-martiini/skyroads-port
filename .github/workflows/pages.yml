@@ -36,7 +36,8 @@ jobs:
           mkdir site
           cp build-web/skyroads.html site/index.html
           cp build-web/skyroads.js build-web/skyroads.wasm build-web/skyroads.data \
-             build-web/manifest.webmanifest build-web/icon-192.png build-web/icon-512.png site/
+             build-web/manifest.webmanifest build-web/icon-192.png build-web/icon-512.png \
+             build-web/sr3d.js site/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

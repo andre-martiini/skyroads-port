@@ -10,6 +10,11 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/" } }
+</script>
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden;
                touch-action: none; -webkit-user-select: none; user-select: none; }
@@ -19,6 +24,11 @@
      matches its backbuffer to innerWidth/innerHeight. */
   canvas { display: block; touch-action: none; outline: none;
            position: fixed; inset: 0; width: 100% !important; height: 100% !important; }
+  /* 3D mode (web/sr3d.js): the scene is drawn behind the game canvas,
+     which leaves its road viewport transparent */
+  #canvas { z-index: 1; }
+  #gl { display: none; z-index: 0; pointer-events: none; }
+  #err, #start { z-index: 2; }
   #err { position: fixed; inset: auto 0 0 0; padding: .5em; background: #600;
          color: #fff; font: 14px system-ui, sans-serif; white-space: pre-wrap; }
   #start { position: fixed; inset: 0; display: flex; flex-direction: column;
@@ -26,14 +36,16 @@
            background: #000; color: #fff; font: 20px system-ui, sans-serif; }
   #start img { width: 96px; height: 96px; border-radius: 20px; }
   #start.ready { cursor: pointer; }
-  #opt { font-size: 16px; display: flex; align-items: center; gap: .5em; padding: .75em 1em; }
-  #opt input { width: 22px; height: 22px; }
+  #opt, .opt { font-size: 16px; display: flex; align-items: center; gap: .5em; padding: .75em 1em; }
+  #opt input, .opt input { width: 22px; height: 22px; }
 </style>
 </head>
 <body>
+<canvas id="gl"></canvas>
 <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
 <div id="start"><img src="icon-192.png" alt=""><span id="msg">Loading…</span>
-  <label id="opt"><input type="checkbox" id="smooth" checked> Smooth graphics</label></div>
+  <label id="opt"><input type="checkbox" id="smooth" checked> Smooth graphics</label>
+  <label id="opt3d" class="opt"><input type="checkbox" id="mode3d"> 3D remaster (beta)</label></div>
 <script>
   var start = document.getElementById('start'), msg = document.getElementById('msg');
   // Show crashes on screen instead of a silent freeze (no console on phones).
@@ -79,8 +91,31 @@
     Module.smooth = box.checked;
     try { localStorage.setItem('smooth', box.checked ? '1' : '0'); } catch (e) {}
   });
+  // 3D remaster (prototype): web/sr3d.js draws road and ship in WebGL.
+  // Off by default; ?3d in the URL turns it on. If it can't load, the
+  // classic picture stays.
+  var box3d = document.getElementById('mode3d'), loaded3d = false;
+  try { box3d.checked = /[?&]3d/.test(location.search) || localStorage.getItem('mode3d') === '1'; } catch (e) {}
+  function use3d() {
+    Module.r3d = false;
+    if (!box3d.checked) return;
+    if (loaded3d) { Module.r3d = true; return; }
+    loaded3d = true;
+    import('./sr3d.js').then(function (m) {
+      m.start(document.getElementById('gl'));
+      Module.r3d = box3d.checked;
+    }).catch(function (e) {
+      console.error(e);
+      showError('3D mode unavailable, playing the classic version (' + e + ')');
+    });
+  }
+  box3d.addEventListener('change', function () {
+    try { localStorage.setItem('mode3d', box3d.checked ? '1' : '0'); } catch (e) {}
+    use3d();
+  });
+  use3d();
   start.addEventListener('click', function (ev) {
-    if (ev.target.closest('#opt')) return; // ticking the box doesn't start
+    if (ev.target.closest('label')) return; // ticking a box doesn't start
     if (!start.classList.contains('ready')) return;
     start.remove();
     var el = document.documentElement;

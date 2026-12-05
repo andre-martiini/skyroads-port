@@ -42,11 +42,23 @@ On phones and tablets (any touch screen, or `?touch` in the URL) the web
 build shows the same on-screen controls as iOS, the canvas follows the
 viewport, and the first tap goes fullscreen + landscape and unlocks audio.
 `web/` holds the page shell and the PWA manifest/icons, so it can be added
+to the Android home screen. `.github/workflows/pages.yml` publishes it to
+GitHub Pages, downloading the freeware data at build time (never committed).
+
 The web build also smooths the picture (Scale2x, then linear
 stretch; `src/platform/sdl/scale2x.h`, self-check `sr_scale_test`). The
 "Smooth graphics" box on the start screen turns it off.
-to the Android home screen. `.github/workflows/pages.yml` publishes it to
-GitHub Pages, downloading the freeware data at build time (never committed).
+
+**3D remaster (prototype).** The "3D remaster (beta)" box on the start
+screen (or `?3d` in the URL) draws the road and the ship in WebGL
+(`web/sr3d.js`, Three.js from a CDN, neon edges + bloom). The engine is
+unchanged: physics, menus, dashboard and touch controls stay in C; while
+racing, the shell leaves the road viewport of the game canvas transparent
+and the 3D scene, drawn on a canvas behind it, reads the level and the
+ship state through `sr3d_poll()` (`main_sdl.c`) every display frame,
+interpolating between 36 Hz ticks. Bloom switches itself off if frames
+run slow (`?nobloom` forces it off). If the 3D code can't load, the
+classic picture stays.
 
 ## iOS (verified on iPhone 17 Pro / iOS 26.5 simulator)
 

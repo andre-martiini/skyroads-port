@@ -94,6 +94,7 @@ typedef struct {
     SDL_Texture *smooth;      /* web: Scale2x output; NULL = unavailable */
     bool use_smooth;
     bool dirty;               /* framebuffer changed since the last upload */
+    bool see_through;         /* web 3D mode: road viewport left transparent */
     SDL_AudioDeviceID adev;
     sr_audio *audio;
     int cur_song;
@@ -256,8 +257,29 @@ static void pump_events(app_t *a)
 
 static void draw_touch_overlay(app_t *a);
 
+/* 3D mode (web): pixels of the road viewport that the dashboard doesn't
+ * cover are left transparent, so the 3D scene drawn behind the canvas
+ * (web/sr3d.js) shows through. 1 = transparent, 320x200. */
+static uint8_t see_mask[SR_SCREEN_W * SR_SCREEN_H];
+
+static void build_see_mask(const sr_assets *as)
+{
+    memset(see_mask, 0, sizeof see_mask);
+    memset(see_mask, 1, SR_SCREEN_W * SR_VIEW_H);
+    if (as->dashbrd.n_picts > 0) {
+        const sr_pict *d = &as->dashbrd.picts[0];
+        int y0 = d->screen_ofs / SR_SCREEN_W, x0 = d->screen_ofs % SR_SCREEN_W;
+        for (int y = 0; y < d->h; y++)
+            for (int x = 0; x < d->w; x++)
+                if (d->pixels[(size_t)y * d->w + x] &&
+                    y0 + y < SR_SCREEN_H && x0 + x < SR_SCREEN_W)
+                    see_mask[(y0 + y) * SR_SCREEN_W + x0 + x] = 0;
+    }
+}
+
+/* shift: 0 = 320x200 source, 1 = Scale2x output (mask read at half res) */
 static void upload(SDL_Texture *tex, const uint8_t *src, int w, int h,
-                   const uint32_t *pal)
+                   const uint32_t *pal, bool see_through, int shift)
 {
     void *pixels;
     int pitch;
@@ -265,8 +287,9 @@ static void upload(SDL_Texture *tex, const uint8_t *src, int w, int h,
         return;
     for (int y = 0; y < h; y++) {
         uint32_t *row = (uint32_t *)((uint8_t *)pixels + y * pitch);
-        for (int x = 0; x < w; x++)
-            row[x] = pal[*src++];
+        const uint8_t *m = see_mask + (y >> shift) * SR_SCREEN_W;
+        for (int x = 0; x < w; x++, src++)
+            row[x] = (see_through && m[x >> shift]) ? 0 : pal[*src];
     }
     SDL_UnlockTexture(tex);
 }
@@ -282,14 +305,16 @@ static void present(app_t *a)
         if (a->use_smooth) {
             static uint8_t x2[SR_SCREEN_W * SR_SCREEN_H * 4];
             sr_scale2x(a->game.fb.px, SR_SCREEN_W, SR_SCREEN_H, x2);
-            upload(tex, x2, SR_SCREEN_W * 2, SR_SCREEN_H * 2, pal);
+            upload(tex, x2, SR_SCREEN_W * 2, SR_SCREEN_H * 2, pal,
+                   a->see_through, 1);
         } else {
-            upload(tex, a->game.fb.px, SR_SCREEN_W, SR_SCREEN_H, pal);
+            upload(tex, a->game.fb.px, SR_SCREEN_W, SR_SCREEN_H, pal,
+                   a->see_through, 0);
         }
         a->dirty = false;
     }
     SDL_RenderSetLogicalSize(a->ren, SR_LOGW, SR_LOGH);
-    SDL_SetRenderDrawColor(a->ren, 0, 0, 0, 255);
+    SDL_SetRenderDrawColor(a->ren, 0, 0, 0, a->see_through ? 0 : 255);
     SDL_RenderClear(a->ren);
     SDL_RenderCopy(a->ren, tex, NULL, NULL);
     draw_touch_overlay(a);            /* disables logical size internally */
@@ -420,6 +445,44 @@ static void apply_audio(app_t *a)
     }
 }
 
+#ifdef __EMSCRIPTEN__
+static app_t *the_app;
+
+/* Snapshot for the 3D renderer (web/sr3d.js), read once per display frame.
+ * Pointers are byte offsets into the wasm heap. Field order is mirrored by
+ * F in sr3d.js. */
+EMSCRIPTEN_KEEPALIVE const int32_t *sr3d_poll(void)
+{
+    static int32_t s[20];
+    const sr_game *g = &the_app->game;
+    const sr_play *p = &g->play;
+    int pct = 100;
+    if (g->fade != SR_FADE_NONE)
+        pct = g->fade_t * 100 / 36;
+    s[0] = g->state == SR_ST_GAME && g->road.cells != NULL;
+    s[1] = (int32_t)(intptr_t)g->road.cells;
+    s[2] = g->road.rows;
+    s[3] = (int32_t)(intptr_t)g->road.palette;
+    s[4] = g->road_entry + (g->demo_mode ? 1000 : 0);
+    s[5] = (int32_t)g->tick;
+    s[6] = p->x;
+    s[7] = p->y;
+    s[8] = (int32_t)p->z;
+    s[9] = p->expl_ctr;
+    s[10] = p->end_state;
+    s[11] = pct;
+    s[12] = (int32_t)(intptr_t)g->render.pristine;
+    s[13] = (int32_t)(intptr_t)g->assets.game_pal;
+    s[14] = sr_in_tunnel(p, p->z, p->x, p->y);
+    s[15] = p->speed;
+    s[16] = p->xvel;
+    s[17] = p->yvel;
+    s[18] = g->paused;
+    s[19] = p->fuel;
+    return s;
+}
+#endif
+
 static void main_loop(void *ud)
 {
     app_t *a = ud;
@@ -435,6 +498,13 @@ static void main_loop(void *ud)
         bool smooth = a->smooth && EM_ASM_INT({ return Module.smooth ? 1 : 0; });
         if (smooth != a->use_smooth) {
             a->use_smooth = smooth;
+            a->dirty = true;
+        }
+        /* 3D mode: set by web/sr3d.js once its renderer is up */
+        bool see = a->game.state == SR_ST_GAME &&
+                   EM_ASM_INT({ return Module.r3d ? 1 : 0; });
+        if (see != a->see_through) {
+            a->see_through = see;
             a->dirty = true;
         }
     }
@@ -539,6 +609,10 @@ int main(int argc, char **argv)
     a->win = SDL_CreateWindow("SkyRoads",
                               SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                               win_w, win_h, win_flags);
+#ifdef __EMSCRIPTEN__
+    /* the canvas needs alpha for the 3D mode's see-through viewport */
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
+#endif
     a->ren = SDL_CreateRenderer(a->win, -1, SDL_RENDERER_PRESENTVSYNC);
     SDL_RenderSetLogicalSize(a->ren, SR_SCREEN_W * 6, SR_SCREEN_H * 6 * 6 / 5);
     a->tex = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888,
@@ -582,6 +656,8 @@ int main(int argc, char **argv)
     a->last_counter = SDL_GetPerformanceCounter();
 
 #ifdef __EMSCRIPTEN__
+    the_app = a;
+    build_see_mask(&a->game.assets);
     emscripten_set_main_loop_arg(main_loop, a, 0, 1);
 #else
     while (!a->quit)
