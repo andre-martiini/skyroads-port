@@ -22,7 +22,7 @@
      rotation the canvas stayed portrait-sized (squeezed left, touches
      mapped wrong). The canvas always fills the viewport; main_loop()
      matches its backbuffer to innerWidth/innerHeight. */
-  canvas { display: block; touch-action: none; outline: none;
+  #canvas, #gl { display: block; touch-action: none; outline: none;
            position: fixed; inset: 0; width: 100% !important; height: 100% !important; }
   /* 3D mode (web/sr3d.js): the scene is drawn behind the game canvas,
      which leaves its road viewport transparent */

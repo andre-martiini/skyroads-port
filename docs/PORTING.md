@@ -51,14 +51,18 @@ stretch; `src/platform/sdl/scale2x.h`, self-check `sr_scale_test`). The
 
 **3D remaster (prototype).** The "3D remaster (beta)" box on the start
 screen (or `?3d` in the URL) draws the road and the ship in WebGL
-(`web/sr3d.js`, Three.js from a CDN, neon edges + bloom). The engine is
-unchanged: physics, menus, dashboard and touch controls stay in C; while
-racing, the shell leaves the road viewport of the game canvas transparent
-and the 3D scene, drawn on a canvas behind it, reads the level and the
-ship state through `sr3d_poll()` (`main_sdl.c`) every display frame,
-interpolating between 36 Hz ticks. Bloom switches itself off if frames
-run slow (`?nobloom` forces it off). If the 3D code can't load, the
-classic picture stays.
+(`web/sr3d.js`, Three.js from a CDN, neon edges + soft bloom). The engine
+is unchanged: physics, menus and touch controls stay in C; while racing,
+the game canvas is left fully transparent (touch controls still on top)
+and the 3D scene, drawn on a canvas behind it, reads the level, the ship
+state and the dashboard readings (`sr_hud_read()`, `hud.c`) through
+`sr3d_poll()` (`main_sdl.c`) every display frame, interpolating between
+36 Hz ticks. The camera is the original's fixed view, fitted to the span
+tables (`re/notes/renderer.md` section 4.4); where a tunnel roof hides the
+ship, a faint outline shows it. A redrawn dashboard (2D canvas) shows the
+same readings as the original. Bloom switches itself off if frames run
+slow (`?nobloom` forces it off). If the 3D code can't load, the classic
+picture stays.
 
 ## iOS (verified on iPhone 17 Pro / iOS 26.5 simulator)
 

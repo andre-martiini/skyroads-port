@@ -8,6 +8,7 @@
 #include <string.h>
 #include "../../core/game.h"
 #include "../../core/audio.h"
+#include "../../core/hud.h"
 #include "scale2x.h"
 #include "lever.h"
 
@@ -278,13 +279,16 @@ static void pump_events(app_t *a)
 
 static void draw_touch_overlay(app_t *a);
 
-/* 3D mode (web): pixels of the road viewport that the dashboard doesn't
- * cover are left transparent, so the 3D scene drawn behind the canvas
- * (web/sr3d.js) shows through. 1 = transparent, 320x200. */
+/* Pixels of the road viewport that the dashboard doesn't cover (used by
+ * the HD backdrop mode below). 1 = transparent, 320x200. 3D mode (web)
+ * leaves the whole frame transparent: web/sr3d.js draws the scene and its
+ * own panel behind the canvas, and the touch controls stay on top. */
 static uint8_t see_mask[SR_SCREEN_W * SR_SCREEN_H];
+static uint8_t all_clear[SR_SCREEN_W * SR_SCREEN_H];
 
 static void build_see_mask(const sr_assets *as)
 {
+    memset(all_clear, 1, sizeof all_clear);
     memset(see_mask, 0, sizeof see_mask);
     memset(see_mask, 1, SR_SCREEN_W * SR_VIEW_H);
     if (as->dashbrd.n_picts > 0) {
@@ -337,7 +341,7 @@ static void present(app_t *a)
         uint32_t pal[256];
         sr_palette_rgba(a->game.out_pal, pal);
         const uint8_t *mask = !a->see_through ? NULL
-                            : a->hd_bg ? backdrop_mask(&a->game) : see_mask;
+                            : a->hd_bg ? backdrop_mask(&a->game) : all_clear;
         if (a->use_smooth) {
             static uint8_t x2[SR_SCREEN_W * SR_SCREEN_H * 4];
             sr_scale2x(a->game.fb.px, SR_SCREEN_W, SR_SCREEN_H, x2);
@@ -502,7 +506,7 @@ static app_t *the_app;
  * F in sr3d.js. */
 EMSCRIPTEN_KEEPALIVE const int32_t *sr3d_poll(void)
 {
-    static int32_t s[20];
+    static int32_t s[26];
     if (!the_app)                     /* main() failed before the loop */
         return s;
     const sr_game *g = &the_app->game;
@@ -530,6 +534,16 @@ EMSCRIPTEN_KEEPALIVE const int32_t *sr3d_poll(void)
     s[17] = p->yvel;
     s[18] = g->paused;
     s[19] = p->fuel;
+    if (s[0]) {                       /* dashboard readings (3D panel) */
+        sr_hud_values v;
+        sr_hud_read(p, &v);
+        s[20] = v.speed;
+        s[21] = v.oxy;
+        s[22] = v.fuel;
+        s[23] = v.progress;
+        s[24] = v.jump;
+        s[25] = v.grav;
+    }
     return s;
 }
 #endif
