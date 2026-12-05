@@ -130,27 +130,12 @@ static const struct { SDL_Scancode sc; int key; } keymap[] = {
 };
 
 /* Touch layout (documented in docs/PORTING.md):
- * LEFT HAND — a throttle lever (up = accelerate, middle = neutral, down =
- * brake) that stays where it is left while racing, and two tall steering
- * buttons beside it (see lever.h). One big JUMP button under the right
- * thumb. In menus the lever is spring-loaded and works as up/down (button
- * = Enter). Tiny top-left corner = ESC, top-right corner = pause. */
-
-typedef struct {
-    float jx, jy, jr;          /* jump button center + radius, in pixels */
-} touch_geom;
-
-static touch_geom get_touch_geom(app_t *a)
-{
-    int w, h;
-    SDL_GetWindowSize(a->win, &w, &h);
-    touch_geom g;
-    float m = (float)(w < h ? w : h);
-    g.jr = m * 0.13f;
-    g.jx = (float)w - g.jr * 1.7f;
-    g.jy = (float)h - g.jr * 1.7f;
-    return g;
-}
+ * LEFT HAND — two big steering buttons. RIGHT HAND — a throttle lever (up =
+ * accelerate, middle = neutral, down = brake) at the screen edge, which
+ * stays where it is left while racing, and one big JUMP button beside it
+ * (geometry in lever.h). In menus the lever is spring-loaded and works as
+ * up/down (jump = Enter). Tiny top-left corner = ESC, top-right corner =
+ * pause. */
 
 /* Classify a finger position into key flags (writes into out[]). Returns 1
  * if it is on the lever, with its position in *pos. */
@@ -159,24 +144,20 @@ static int touch_classify(app_t *a, float nx, float ny, uint8_t *out, int *pos)
     int w, h;
     SDL_GetWindowSize(a->win, &w, &h);
     float px = nx * (float)w, py = ny * (float)h;
-    touch_geom g = get_touch_geom(a);
 
     /* corner taps */
     if (py < 0.16f * (float)h) {
         if (px < 0.12f * (float)w) { out[SR_KEY_ESC] = 1; return 0; }
         if (px > 0.88f * (float)w) { out[SR_KEY_PAUSE] = 1; return 0; }
     }
-    /* jump button (generous halo) */
-    float jdx = px - g.jx, jdy = py - g.jy;
-    if (jdx * jdx + jdy * jdy <= (g.jr * 1.6f) * (g.jr * 1.6f)) {
-        out[SR_KEY_JUMP] = 1;
-        out[SR_KEY_ENTER] = 1;            /* doubles as select in menus */
-        return 0;
-    }
     sr_pad_geom pad = sr_pad_layout((float)w, (float)h);
     switch (sr_pad_hit(&pad, px, py, pos)) {
     case SR_PAD_LEFT:  out[SR_KEY_LEFT] = 1; break;
     case SR_PAD_RIGHT: out[SR_KEY_RIGHT] = 1; break;
+    case SR_PAD_JUMP:
+        out[SR_KEY_JUMP] = 1;
+        out[SR_KEY_ENTER] = 1;            /* doubles as select in menus */
+        break;
     case SR_PAD_LEVER: return 1;
     }
     return 0;
@@ -405,11 +386,10 @@ static void draw_touch_overlay(app_t *a)
     SDL_RenderSetScale(a->ren, sx, sy);
     SDL_SetRenderDrawBlendMode(a->ren, SDL_BLENDMODE_BLEND);
 
-    touch_geom g = get_touch_geom(a);
     const uint8_t *held = a->touch.held;
     sr_pad_geom pad = sr_pad_layout((float)w, (float)h);
 
-    /* tall steering buttons, brighter while held */
+    /* big steering buttons, brighter while held */
     const sr_rect *arrow[2] = { &pad.left, &pad.right };
     for (int k = 0; k < 2; k++) {
         const sr_rect *r = arrow[k];
@@ -418,7 +398,7 @@ static void draw_touch_overlay(app_t *a)
         SDL_SetRenderDrawColor(a->ren, 30, 30, 40, on ? 170 : 90);
         SDL_RenderFillRectF(a->ren, &box);
         chevron(a->ren, (int)(r->x + r->w / 2), (int)(r->y + r->h / 2),
-                (int)(r->w * 0.28f), 2 + k, on ? 255 : 140);
+                (int)(r->w * 0.3f), 2 + k, on ? 255 : 140);
     }
 
     /* throttle lever: track, up/down marks and the knob where it was left */
@@ -444,10 +424,10 @@ static void draw_touch_overlay(app_t *a)
 
     /* jump button */
     int jheld = held[SR_KEY_JUMP];
-    fill_circle(a->ren, g.jx, g.jy, g.jr, 255, 200, 50, jheld ? 150 : 70);
-    fill_circle(a->ren, g.jx, g.jy, g.jr * 0.86f, 255, 220, 90,
+    fill_circle(a->ren, pad.jx, pad.jy, pad.jr, 255, 200, 50, jheld ? 150 : 70);
+    fill_circle(a->ren, pad.jx, pad.jy, pad.jr * 0.86f, 255, 220, 90,
                 jheld ? 120 : 50);
-    chevron(a->ren, (int)g.jx, (int)g.jy, (int)(g.jr * 0.45f), 0,
+    chevron(a->ren, (int)pad.jx, (int)pad.jy, (int)(pad.jr * 0.45f), 0,
             jheld ? 255 : 180);
 
     /* corner taps: Esc (X, top-left) and pause (||, top-right) */

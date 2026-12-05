@@ -51,7 +51,8 @@ Web, iOS (including TestFlight), and Windows cross-builds:
 see [docs/PORTING.md](docs/PORTING.md).
 
 Controls: arrows steer/throttle, Space jumps, Esc back, P pause — same as
-DOS. Touch (iOS): d-pad lower-left, jump button lower-right.
+DOS. Touch (iOS, web):
+big steering buttons lower-left; jump and throttle lever lower-right.
 
 ## Make your own tracks
 

@@ -120,13 +120,12 @@ distribution (external TestFlight / App Store) ships Bluemoon's game
 content inside your bundle under your account; get their blessing first.
 
 ### Touch controls
-- **Throttle lever** (lower left): up = accelerate, middle = neutral,
-  down = brake. While racing it stays where you leave it, so no finger is
-  needed to keep accelerating; it returns to neutral on crash, level
-  change, pause and exit (`src/platform/sdl/lever.h`, self-check
-  `sr_lever_test`).
-- **Left/right** (two tall buttons beside the lever): steer.
-- **Jump button** (lower right): hold to bunny-hop on every landing —
+- **Left/right** (two big buttons, lower left): steer.
+- **Throttle lever** (lower right, at the edge): up = accelerate, middle =
+  neutral, down = brake. While racing it stays where you leave it, so the
+  thumb is free to jump; it returns to neutral on crash, level change,
+  pause and exit (`src/platform/sdl/lever.h`, self-check `sr_lever_test`).
+- **Jump button** (right side, beside the lever): hold to bunny-hop on every landing —
   the same semantics as holding Space on DOS.
 - The same controls drive the menus (lever = up/down, spring-loaded there;
   left/right buttons; jump = select);

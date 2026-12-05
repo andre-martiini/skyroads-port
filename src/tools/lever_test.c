@@ -7,23 +7,30 @@
 
 int main(void)
 {
-    /* phone in landscape and portrait */
-    const float screens[2][2] = { { 915, 412 }, { 412, 915 } };
-    for (int s = 0; s < 2; s++) {
-        float w = screens[s][0], h = screens[s][1];
+    /* phones in landscape and portrait */
+    const float screens[][2] = { { 915, 412 }, { 412, 915 },
+                                 { 667, 375 }, { 360, 640 } };
+    for (int s = 0; s < 4; s++) {
+        float w = screens[s][0], h = screens[s][1], m = w < h ? w : h;
         sr_pad_geom g = sr_pad_layout(w, h);
         float cx = g.lever.x + g.lever.w / 2, cy = g.lever.y + g.lever.h / 2;
         int pos = 9;
         CHECK(sr_pad_hit(&g, cx, g.lever.y + 2, &pos) == SR_PAD_LEVER && pos == 1);
         CHECK(sr_pad_hit(&g, cx, cy, &pos) == SR_PAD_LEVER && pos == 0);
-        CHECK(sr_pad_hit(&g, cx, h - 1, &pos) == SR_PAD_LEVER && pos == -1);
-        CHECK(sr_pad_hit(&g, g.left.x + g.left.w / 2, cy, &pos) == SR_PAD_LEFT);
+        CHECK(sr_pad_hit(&g, w - 1, h - 1, &pos) == SR_PAD_LEVER && pos == -1);
+        CHECK(sr_pad_hit(&g, 1, h - 1, &pos) == SR_PAD_LEFT);
         CHECK(sr_pad_hit(&g, g.right.x + g.right.w / 2, cy, &pos) == SR_PAD_RIGHT);
-        CHECK(sr_pad_hit(&g, cx, h * 0.1f, &pos) == SR_PAD_NONE);   /* Esc corner */
-        CHECK(sr_pad_hit(&g, w - 20, h - 20, &pos) == SR_PAD_NONE); /* jump side */
-        /* the jump button's touch halo (main_sdl.c) must not overlap */
-        float m = w < h ? w : h;
-        CHECK(g.right.x + g.right.w * 1.25f < w - m * 0.13f * (1.7f + 1.6f));
+        CHECK(sr_pad_hit(&g, g.jx, g.jy, &pos) == SR_PAD_JUMP);
+        CHECK(sr_pad_hit(&g, w / 2, h * 0.1f, &pos) == SR_PAD_NONE);
+        CHECK(sr_pad_hit(&g, 1, h * 0.1f, &pos) == SR_PAD_NONE);    /* Esc */
+        /* arrows on the left, wider than before; nothing overlaps */
+        CHECK(g.left.w >= m * 0.21f);   /* was 0.15 */
+        CHECK(g.right.x + g.right.w < g.jx - g.jr);
+        CHECK(g.jx + g.jr < g.lever.x);
+        CHECK(g.lever.x + g.lever.w <= w);
+        /* the drawn jump button is all jump */
+        CHECK(sr_pad_hit(&g, g.jx - g.jr, g.jy, &pos) == SR_PAD_JUMP);
+        CHECK(sr_pad_hit(&g, g.jx + g.jr, g.jy, &pos) == SR_PAD_JUMP);
     }
 
     int lever = 0;
