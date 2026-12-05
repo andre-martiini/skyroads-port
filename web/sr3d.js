@@ -400,7 +400,9 @@ export function start(glCanvas) {
 
     // chase camera: eases sideways, widens with speed
     // dips into the bore when a tunnel is around the ship
-    const low = s[F.tunnel] || [-ROW, 0, ROW, 2 * ROW].some(o => roofed(cells, rows, px, pz + o));
+    // (only at bore height: riding on top of a bored block keeps it high)
+    const low = s[F.tunnel] || (py < ARCH_H &&
+      [-ROW, 0, ROW, 2 * ROW].some(o => roofed(cells, rows, px, pz + o)));
     const tx = low ? px : px * 0.7, ty = low ? 0.2 : Math.max(0, py) * 0.6 + 1.25;
     if (!cam.init) { cam.x = tx; cam.y = ty; cam.init = true; }
     cam.x += (tx - cam.x) * (low ? 0.3 : 0.12); cam.y += (ty - cam.y) * (low ? 0.25 : 0.08);
